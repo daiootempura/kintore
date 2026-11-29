@@ -79,6 +79,11 @@ body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:15p
 .calopt[hidden]{display:none}
 #ach{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.55)}
 #ach[hidden]{display:none}
+#imp{position:fixed;inset:0;z-index:21;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.55)}
+#imp[hidden]{display:none}
+#imp .card{max-width:360px;width:100%;gap:12px}
+#imp p{margin:0;font-size:14px;white-space:pre-line}
+#imp .acts{justify-content:flex-end}
 #prof{position:fixed;inset:0;z-index:15;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.55)}
 #prof[hidden]{display:none}
 #pick{position:fixed;inset:0;z-index:16;display:flex;align-items:flex-start;justify-content:center;padding:16px;background:rgba(0,0,0,.55)}
@@ -493,7 +498,17 @@ input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid
     </div>
   </div>
 </div>
-<p class="note" id="ver" style="text-align:center;flex:none;margin:0 0 4px">版 35</p>
+<div id="imp" hidden role="dialog" aria-modal="true" aria-labelledby="impTitle">
+  <div class="card">
+    <h2 id="impTitle">記録の取り込み</h2>
+    <p id="impText"></p>
+    <div class="acts">
+      <button class="btn primary" id="impYes" type="button">取り込む</button>
+      <button class="btn" id="impNo" type="button">やめる</button>
+    </div>
+  </div>
+</div>
+<p class="note" id="ver" style="text-align:center;flex:none;margin:0 0 4px">版 36</p>
 </div>
 
 <script type="module">
@@ -1578,7 +1593,7 @@ $('setupForm').addEventListener('submit',function(ev){
   var n=$('nickIn').value.trim().slice(0,20); if(!n)return;
   if(!exportCrop())return;
   var m=mine(); m.nick=n; m.photo=pendingPhoto; m.goal=$('goalIn').value.trim().slice(0,60); var bw=num($('bwIn').value); store('mt_bw',bw>=20&&bw<=300?String(bw):''); m.aura=$('auraIn').checked; m.crown=$('crownIn').checked;
-  closeSetup(); render(); saveMine(); checkAchieve();
+  closeSetup(); render(); saveMine(); checkAchieve(); checkImport();
 });
 
 /* ---------- サンプル（データに接続できないとき用） ---------- */
@@ -1598,6 +1613,52 @@ function loadSample(){
 /* ---------- 起動 ---------- */
 render();
 function newCode(){var a=new Uint8Array(14),c='abcdefghijkmnpqrstuvwxyz23456789',o='';crypto.getRandomValues(a);for(var i=0;i<a.length;i++)o+=c[a[i]%c.length];return o;}
+/* ---------- 他のアプリの記録の取り込み（?import=名前 のリンク、または比較ページの欄に貼り付け） ---------- */
+function readImport(t){var m=/(?:^|[?&])import=([A-Za-z0-9_-]{1,40})(?:&|#|$)/.exec((t||'').trim());return m?m[1]:'';}
+var impData=null, impId='';
+function checkImport(){
+  var id=load('mt_import'); if(!id||sample||readOnly||!myId||!gid||!members[myId]||!members[myId].nick)return;
+  if(!$('imp').hidden||!$('ach').hidden||document.body.classList.contains('setup-open'))return;
+  fetch('imports/'+id+'.json',{cache:'no-cache'}).then(function(r){if(!r.ok)throw new Error(r.status);return r.json();}).then(function(d){
+    if(!d||typeof d.days!=='object'){throw new Error('bad');}
+    impData=d; impId=id;
+    var days=Object.keys(d.days).sort(), n=0; days.forEach(function(k){d.days[k].forEach(function(x){n+=x[1].length;});});
+    var me=members[myId].nick, warn=(d.name&&d.name!==me)?'\n\n注意: これは「'+d.name+'」さんの記録です。いまのアカウントは「'+me+'」さんです。':'';
+    $('impText').textContent=(d.label||'記録')+'を、このアカウントに取り込みます。\n'+(+days[0].slice(5,7))+'/'+(+days[0].slice(8))+'〜'+(+days[days.length-1].slice(5,7))+'/'+(+days[days.length-1].slice(8))+'の'+days.length+'日分・'+n+'セットです。'+warn;
+    $('imp').hidden=false; $('impYes').focus();
+  }).catch(function(){store('mt_import','');banner('取り込むデータが見つかりませんでした。リンクが正しいか確認してください。',true);});
+}
+function doImport(){
+  var d=impData, m=mine(), added=0, skipped=[];
+  Object.keys(d.days).sort().forEach(function(date){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return;
+    if(!m.d[date])m.d[date]={};
+    var day=m.d[date], base=Date.parse(date+'T12:00:00'), seq=0;
+    d.days[date].forEach(function(x,xi){
+      var ex=String(x[0]).trim().slice(0,40); if(!ex)return;
+      // その日にこの種目を自分で記録済みなら、二重にしないよう飛ばす（取り込み済みのものは別扱い）
+      var own=Object.keys(day).some(function(k){return day[k].ex===ex&&k.indexOf('imp-')!==0;});
+      if(own){skipped.push((+date.slice(5,7))+'/'+(+date.slice(8))+' '+ex);return;}
+      // 同じ重量・回数が続くセットは「○セット」にまとめる（アプリの記録の仕方に合わせる）
+      var groups=[], gi={};
+      x[1].forEach(function(p){var kg=num(p[0]),rp=Math.round(num(p[1]));if(!(rp>=1))return;var k=kg+'|'+rp;if(gi[k]===undefined){gi[k]=groups.length;groups.push({kg:kg,reps:rp,sets:1});}else groups[gi[k]].sets++;});
+      groups.forEach(function(g,gj){
+        var id='imp-'+impId+'-'+date.replace(/-/g,'')+'-'+xi+'-'+gj;
+        if(day[id])return;                                    // 一度取り込んだものは、もう一度は入れない
+        day[id]={ex:ex,kg:g.kg,reps:g.reps,sets:g.sets,t:base+(seq++)}; added+=g.sets;
+      });
+      if(d.cat&&d.cat[ex]&&PARTS.indexOf(d.cat[ex])>=0&&!BASE_PART[ex]&&!m.cat[ex])m.cat[ex]=d.cat[ex];
+      if(BASE_EX.indexOf(ex)<0&&m.ex.indexOf(ex)<0&&m.ex.length<60)m.ex.push(ex);
+    });
+    if(!Object.keys(day).length)delete m.d[date];
+  });
+  store('mt_import',''); impData=null; $('imp').hidden=true;
+  render(); saveMine();
+  banner(added?added+'セット分の記録を取り込みました。'+(skipped.length?'（すでに記録のあった '+skipped.join('、')+' は飛ばしました）':''):'取り込む記録はありませんでした（すでに取り込み済みです）。');
+  checkAchieve();
+}
+$('impYes').addEventListener('click',doImport);
+$('impNo').addEventListener('click',function(){store('mt_import','');impData=null;$('imp').hidden=true;});
 function readGid(){var m=/[?&]g=([A-Za-z0-9]{8,32})(?:&|$)/.exec(location.search);return m?m[1]:'';}
 function hideReplaced(next){ // 引き継ぎ済みの古い自分は、その後に更新がなければ隠す
   var gone=[];
@@ -1636,6 +1697,8 @@ $('reissueBtn').addEventListener('click',function(){
 });
 var $r=$('reissueBtn');
 $('moveBtn').addEventListener('click',function(){
+  var im=readImport(($('moveIn').value.split('?')[1]||''));
+  if(im){store('mt_import',im);$('moveIn').value='';checkImport();return;}
   var g=parseGid($('moveIn').value);
   if(!g){banner('招待リンクを読み取れませんでした。リンク全体を貼り付けてください。',true);return;}
   if(g===gid){banner('いま開いているグループと同じリンクです。');return;}
@@ -1669,7 +1732,7 @@ function startGroup(){
         var fin=function(){
           store('mt_gid',gid);
           if(!readOnly){$('openSetup').hidden=false;if(!members[myId].nick)openSetup(true);}
-          render(); checkAchieve();
+          render(); checkAchieve(); checkImport();
         };
         // アプリ内の「作り直す」「移動」で来たときだけ、前のグループの自分の記録を移す（リンクを開いただけなら新規参加）
         var carry=load('mt_carry')===gid; store('mt_carry','');
@@ -1708,6 +1771,7 @@ $('inviteBtn').addEventListener('click',function(){
     banner('サーバーに接続できませんでした。通信状況を確認して、開き直してください。',true);
     return;
   }
+  var imq=readImport(location.search); if(imq)store('mt_import',imq);
   gid=readGid(); prevGid=load('mt_gid');
   // ホーム画面のアイコンは古いリンクのまま開くので、移動済みなら新しいグループへ進める
   var mv=movedMap(), hops=0; while(gid&&mv[gid]&&hops++<10)gid=mv[gid];
