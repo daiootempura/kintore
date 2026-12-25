@@ -242,6 +242,9 @@ body.nogroup #pager,body.nogroup #tabs,body.nogroup #openSetup,body.nogroup #inv
 #gBox{display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line);padding-top:12px}
 #gBox h2{font-size:15px}
 #gBox[hidden]{display:none}
+#gOpts{display:flex;flex-direction:column;gap:8px}
+#gOpts[hidden]{display:none}
+#gOpts .acts{display:flex;flex-wrap:wrap;gap:8px}
 #setup{display:none;max-width:480px;width:100%;margin:0 auto}
 body.setup-open #setup{display:flex}
 body.setup-open #pager,body.setup-open #tabs,body.setup-open #openSetup{display:none}
@@ -357,9 +360,19 @@ input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid
       </div>
     </form>
     <div id="gBox">
-      <h2>Googleアカウント</h2>
+      <h2>アカウントの連携</h2>
       <p class="note" id="gNote"></p>
-      <div><button class="btn" id="gBtn" type="button">Googleアカウントでログイン・連携</button></div>
+      <div id="gOpts">
+        <div><button class="btn" id="gBtn" type="button">Googleアカウントでログイン・連携</button></div>
+        <p class="note">または、メールアドレス（iCloud・Gmail など何でも）とパスワードで</p>
+        <label for="eMail">メールアドレス
+          <input id="eMail" type="email" autocomplete="email" inputmode="email" placeholder="例: name@icloud.com">
+        </label>
+        <label for="ePass">パスワード（6文字以上）
+          <input id="ePass" type="password" autocomplete="current-password" minlength="6">
+        </label>
+        <div class="acts"><button class="btn" id="eBtn" type="button">メールアドレスでログイン・連携</button><button class="btn" id="eReset" type="button">パスワードを忘れた</button></div>
+      </div>
     </div>
     <div id="takeover" hidden>
       <h2 id="takeTitle"></h2>
@@ -516,13 +529,13 @@ input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid
     </div>
   </div>
 </div>
-<p class="note" id="ver" style="text-align:center;flex:none;margin:0 0 4px">版 37</p>
+<p class="note" id="ver" style="text-align:center;flex:none;margin:0 0 4px">版 38</p>
 </div>
 
 <script type="module">
 import firebaseConfig from './config.js';
 import {initializeApp} from './vendor/firebase-app.js';
-import {getAuth,signInAnonymously,GoogleAuthProvider,linkWithPopup,signInWithCredential} from './vendor/firebase-auth.js';
+import {getAuth,signInAnonymously,GoogleAuthProvider,linkWithPopup,signInWithCredential,EmailAuthProvider,linkWithCredential,signInWithEmailAndPassword,sendPasswordResetEmail} from './vendor/firebase-auth.js';
 import {getFirestore,collection,doc,setDoc,getDoc,deleteDoc,onSnapshot} from './vendor/firebase-firestore.js';
 (function(){
 'use strict';
@@ -1672,18 +1685,19 @@ $('impYes').addEventListener('click',function(){
 $('impNo').addEventListener('click',function(){store('mt_import','');impData=null;pendingMergeOld='';$('imp').hidden=true;$('impTitle').textContent='記録の取り込み';$('impYes').textContent='取り込む';});
 /* ---------- Googleアカウントでのログイン・連携（端末やブラウザを替えても同じアカウントに戻れるように） ---------- */
 var auth=null;
-function gLinked(){ return !!(auth&&auth.currentUser&&auth.currentUser.providerData.some(function(p){return p.providerId==='google.com';})); }
+function linkedVia(){ var u=auth&&auth.currentUser; if(!u)return null; return u.providerData.filter(function(p){return p.providerId==='google.com'||p.providerId==='password';})[0]||null; }
+function gLinked(){ return !!linkedVia(); }
 function renderG(){
   var box=$('gBox'); if(!box)return;
   if(!auth||sample){box.hidden=true;return;}
   box.hidden=false;
   if(gLinked()){
-    var em=(auth.currentUser.providerData.filter(function(p){return p.providerId==='google.com';})[0]||{}).email||'';
-    $('gNote').textContent='連携済みです'+(em?'（'+em+'）':'')+'。別の端末やブラウザでも、ここからGoogleでログインすれば同じアカウントに戻れます。メールアドレスはこの端末に表示するだけで、友達には見えません。';
-    $('gBtn').hidden=true;
+    var pv=linkedVia(), em=pv.email||'', how=pv.providerId==='google.com'?'Google':'メールアドレスとパスワード';
+    $('gNote').textContent='連携済みです'+(em?'（'+em+'）':'')+'。別の端末やブラウザでも、ここから'+how+'でログインすれば同じアカウントに戻れます。メールアドレスはこの端末に表示するだけで、友達には見えません。';
+    $('gOpts').hidden=true;
   }else{
-    $('gNote').textContent='連携しておくと、機種変更や別のブラウザでも、Googleでログインするだけで同じアカウントに戻れます。すでに別の端末で連携している方は、ここからログインすると続きから使えます。';
-    $('gBtn').hidden=false;
+    $('gNote').textContent='連携しておくと、機種変更や別のブラウザでも、ログインするだけで同じアカウントに戻れます。すでに別の端末で連携している方は、同じ方法でログインすると続きから使えます。';
+    $('gOpts').hidden=false;
   }
 }
 function gError(e){
@@ -1692,7 +1706,13 @@ function gError(e){
   var msg={'auth/popup-blocked':'ログイン画面が開けませんでした。ブラウザのポップアップを許可して、もう一度押してください。',
     'auth/operation-not-allowed':'Googleでのログインがまだ有効になっていません。管理者に連絡してください。',
     'auth/unauthorized-domain':'このページからはGoogleでログインできない設定になっています。管理者に連絡してください。',
-    'auth/network-request-failed':'通信に失敗しました。電波の良い場所でもう一度お試しください。'}[c];
+    'auth/network-request-failed':'通信に失敗しました。電波の良い場所でもう一度お試しください。',
+    'auth/invalid-email':'メールアドレスの形が正しくありません。',
+    'auth/missing-password':'パスワードを入れてください。',
+    'auth/weak-password':'パスワードは6文字以上にしてください。',
+    'auth/invalid-credential':'メールアドレスかパスワードが違います。忘れた場合は「パスワードを忘れた」を押してください。',
+    'auth/wrong-password':'パスワードが違います。忘れた場合は「パスワードを忘れた」を押してください。',
+    'auth/too-many-requests':'試行回数が多すぎます。しばらく待ってからお試しください。'}[c];
   if(!msg)msg=(navigator.standalone?'ホーム画面のアプリからはGoogleのログイン画面が開けないことがあります。Safariでこのアプリを開いて連携してください。':'Googleでのログインに失敗しました。もう一度お試しください。')+(c?'（'+c+'）':'');
   banner(msg,true);
 }
@@ -1707,12 +1727,34 @@ $('gBtn').addEventListener('click',function(){
     if(e&&e.code==='auth/credential-already-in-use'){
       var cred=GoogleAuthProvider.credentialFromError(e);
       if(!cred){gError(e);return;}
-      signInWithCredential(auth,cred).then(function(){
-        if(members[oldUid]&&members[oldUid].nick&&Object.keys(members[oldUid].d).length)store('mt_merge_from',oldUid);  // この端末で使っていた分は、あとでまとめるか尋ねる
-        location.reload();
-      }).catch(gError);
+      switchTo(function(){return signInWithCredential(auth,cred);},oldUid).catch(gError);
     }else gError(e);
   });
+});
+function switchTo(signIn,oldUid){ // 連携済みの別アカウントへ切り替え、この端末で使っていた分はあとでまとめるか尋ねる
+  return signIn().then(function(){
+    if(members[oldUid]&&members[oldUid].nick&&Object.keys(members[oldUid].d).length)store('mt_merge_from',oldUid);
+    location.reload();
+  });
+}
+$('eBtn').addEventListener('click',function(){
+  if(!auth||!auth.currentUser)return;
+  var em=$('eMail').value.trim(), pw=$('ePass').value, oldUid=auth.currentUser.uid;
+  if(!em){$('eMail').focus();return;}
+  if(pw.length<6){banner('パスワードは6文字以上にしてください。',true);$('ePass').focus();return;}
+  // まず今のアカウントにこのメールアドレスを結びつける。すでに使われていたら、そのアカウントでログインする
+  linkWithCredential(auth.currentUser,EmailAuthProvider.credential(em,pw)).then(function(){
+    $('ePass').value=''; renderG(); banner('メールアドレスと連携しました。別の端末でも、このメールアドレスとパスワードでログインすれば同じアカウントに戻れます。');
+  }).catch(function(e){
+    var c=e&&e.code;
+    if(c==='auth/email-already-in-use'||c==='auth/credential-already-in-use'||c==='auth/provider-already-linked'){
+      switchTo(function(){return signInWithEmailAndPassword(auth,em,pw);},oldUid).catch(gError);
+    }else gError(e);
+  });
+});
+$('eReset').addEventListener('click',function(){
+  var em=$('eMail').value.trim(); if(!auth||!em){banner('先にメールアドレスを入れてから押してください。',true);$('eMail').focus();return;}
+  sendPasswordResetEmail(auth,em).then(function(){banner(em+' にパスワード再設定のメールを送りました（登録のあるアドレスの場合）。届かないときは迷惑メールも確認してください。');}).catch(gError);
 });
 function checkMergeFrom(){ // Googleで別のアカウントに切り替えたとき、この端末で使っていた記録をまとめるか尋ねる
   var old=load('mt_merge_from'); if(!old)return;
@@ -1721,7 +1763,7 @@ function checkMergeFrom(){ // Googleで別のアカウントに切り替えた�
   store('mt_merge_from','');
   impData=null;
   $('impTitle').textContent='記録をまとめる';
-  $('impText').textContent='Googleアカウントでログインしました。\nこの端末で使っていた「'+members[old].nick+'」の記録（'+Object.keys(members[old].d).length+'日分）を、このアカウントにまとめますか？';
+  $('impText').textContent='連携済みのアカウントでログインしました。\nこの端末で使っていた「'+members[old].nick+'」の記録（'+Object.keys(members[old].d).length+'日分）を、このアカウントにまとめますか？';
   $('impYes').textContent='まとめる';
   $('imp').hidden=false;
   pendingMergeOld=old;
