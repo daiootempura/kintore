@@ -529,7 +529,7 @@ input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid
     </div>
   </div>
 </div>
-<p class="note" id="ver" style="text-align:center;flex:none;margin:0 0 4px">版 38</p>
+<p class="note" id="ver" style="text-align:center;flex:none;margin:0 0 4px">版 39</p>
 </div>
 
 <script type="module">
@@ -586,6 +586,7 @@ function clean(raw){ // 共有データは信用せず、形を整えてから�
   if(typeof raw.goal==='string')out.goal=raw.goal.trim().slice(0,60);
   out.u=num(raw.u);
   out.cv=Math.max(0,Math.round(num(raw.cv)));
+  out.ann=Math.max(0,Math.round(num(raw.ann)));   // どのお知らせまで見たか
   out.msg={}; if(raw.msg&&typeof raw.msg==='object')Object.keys(raw.msg).slice(-400).forEach(function(k){var t=raw.msg[k];if(/^\d{4}-\d{2}-\d{2}$/.test(k)&&typeof t==='string'&&t.trim())out.msg[k]=t.trim().slice(0,60);});
   out.cat={}; if(raw.cat&&typeof raw.cat==='object')Object.keys(raw.cat).slice(0,80).forEach(function(k){var n=k.trim().slice(0,40),p=raw.cat[k];if(n&&PARTS.indexOf(p)>=0&&p!=='有酸素')out.cat[n]=p;});
   out.cex=[]; if(Array.isArray(raw.cex))raw.cex.slice(0,60).forEach(function(x){if(typeof x==='string'){x=x.trim().slice(0,40);if(x&&out.cex.indexOf(x)<0)out.cex.push(x);}});
@@ -658,7 +659,7 @@ function checkAchieve(){
 }
 function nextAch(){ // 大台のお祝いを出し、稲妻（100kgでは王冠も）を付けるか尋ねる
   var m=mine(), lv=achQ.lv, L=LV[lv];
-  if(!achQ.length){ $('ach').hidden=true; m.seen=Math.max(m.seen||0,lv); m.cv=CV; render(); saveMine(); return; }
+  if(!achQ.length){ $('ach').hidden=true; m.seen=Math.max(m.seen||0,lv); m.cv=CV; render(); saveMine(); checkAnn(); return; }
   var kind=achQ[0], pv=$('achPrev'); pv.textContent='';
   $('ach').style.setProperty('--achc',L.col);
   $('achKicker').textContent=achQ.again?'新しい版になりました　ベンチプレス':'ベンチプレス';
@@ -1531,7 +1532,7 @@ function mergeFrom(old){ // 別のアカウントの記録を自分に合わせ�
   Object.keys(o.cat||{}).forEach(function(k){if(!m.cat[k])m.cat[k]=o.cat[k];});
   Object.keys(o.msg||{}).forEach(function(k){if(!m.msg[k])m.msg[k]=o.msg[k];});
   if(!m.photo)m.photo=o.photo; if(!m.goal)m.goal=o.goal;
-  m.aura=m.aura===true||o.aura===true; m.crown=m.crown===true||o.crown===true; m.seen=Math.max(m.seen||0,o.seen||0); m.cv=Math.max(m.cv||0,o.cv||0);
+  m.aura=m.aura===true||o.aura===true; m.crown=m.crown===true||o.crown===true; m.seen=Math.max(m.seen||0,o.seen||0); m.cv=Math.max(m.cv||0,o.cv||0); m.ann=Math.max(m.ann||0,o.ann||0);
   if(!m.rep)m.rep={};
   Object.keys(o.rep||{}).forEach(function(k){if(k!==myId)m.rep[k]=o.rep[k];});
   m.rep[old]=Date.now();
@@ -1679,10 +1680,11 @@ function doImport(){
   checkAchieve();
 }
 $('impYes').addEventListener('click',function(){
+  if(pendingAnn){pendingAnn=false;resetImp();openSetup(false);var g=$('gBox');if(g)g.scrollIntoView({block:'start'});return;}
   if(pendingMergeOld){var o=pendingMergeOld;pendingMergeOld='';$('imp').hidden=true;$('impTitle').textContent='記録の取り込み';$('impYes').textContent='取り込む';mergeFrom(o);return;}
   doImport();
 });
-$('impNo').addEventListener('click',function(){store('mt_import','');impData=null;pendingMergeOld='';$('imp').hidden=true;$('impTitle').textContent='記録の取り込み';$('impYes').textContent='取り込む';});
+$('impNo').addEventListener('click',function(){if(pendingAnn){pendingAnn=false;resetImp();return;}store('mt_import','');impData=null;pendingMergeOld='';$('imp').hidden=true;$('impTitle').textContent='記録の取り込み';$('impYes').textContent='取り込む';});
 /* ---------- Googleアカウントでのログイン・連携（端末やブラウザを替えても同じアカウントに戻れるように） ---------- */
 var auth=null;
 function linkedVia(){ var u=auth&&auth.currentUser; if(!u)return null; return u.providerData.filter(function(p){return p.providerId==='google.com'||p.providerId==='password';})[0]||null; }
@@ -1769,6 +1771,21 @@ function checkMergeFrom(){ // Googleで別のアカウントに切り替えた�
   pendingMergeOld=old;
 }
 var pendingMergeOld='';
+/* ---------- みんなへのお知らせ（一人一回だけ。上げると新しいお知らせとして出る） ---------- */
+var ANN=1, pendingAnn=false;
+var ANN_TEXT='プロフィール設定の「アカウントの連携」で、メールアドレス（Gmail・iCloud など）かGoogleアカウントを登録できるようになりました。\n\n一度登録しておけば、PCや別のスマホで開いたときも、同じ画面からログインするだけで自分のアカウントに戻れます。\n\n新しい端末では、名前を決める画面で名前を入れずに、下の「アカウントの連携」からログインしてください。';
+function checkAnn(){
+  if(sample||readOnly||!myId||!gid||!members[myId]||!members[myId].nick)return;
+  var m=members[myId]; if((m.ann||0)>=ANN)return;
+  if(!$('imp').hidden||!$('ach').hidden||document.body.classList.contains('setup-open'))return;
+  mine().ann=ANN; saveMine();                         // 開いた時点で「見た」にする（閉じても二度は出ない）
+  if(gLinked())return;                                // すでに連携済みの人には出さない
+  pendingAnn=true;
+  $('impTitle').textContent='お知らせ'; $('impText').textContent=ANN_TEXT;
+  $('impYes').textContent='連携する'; $('impNo').textContent='閉じる';
+  $('imp').hidden=false; $('impYes').focus();
+}
+function resetImp(){ $('imp').hidden=true; $('impTitle').textContent='記録の取り込み'; $('impYes').textContent='取り込む'; $('impNo').textContent='やめる'; }
 function readGid(){var m=/[?&]g=([A-Za-z0-9]{8,32})(?:&|$)/.exec(location.search);return m?m[1]:'';}
 function hideReplaced(next){ // 引き継ぎ済みの古い自分は、その後に更新がなければ隠す
   var gone=[];
@@ -1842,7 +1859,7 @@ function startGroup(){
         var fin=function(){
           store('mt_gid',gid);
           if(!readOnly){$('openSetup').hidden=false;if(!members[myId].nick)openSetup(true);}
-          render(); checkAchieve(); checkImport(); checkMergeFrom();
+          render(); checkAchieve(); checkImport(); checkMergeFrom(); checkAnn();
         };
         // アプリ内の「作り直す」「移動」で来たときだけ、前のグループの自分の記録を移す（リンクを開いただけなら新規参加）
         var carry=load('mt_carry')===gid; store('mt_carry','');
