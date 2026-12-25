@@ -239,6 +239,9 @@ body.nogroup #pager,body.nogroup #tabs,body.nogroup #openSetup,body.nogroup #inv
 #takeover[hidden]{display:none}
 #takeover .list{display:flex;flex-wrap:wrap;gap:8px}
 #takeover .list button{display:inline-flex;align-items:center;gap:6px}
+#gBox{display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line);padding-top:12px}
+#gBox h2{font-size:15px}
+#gBox[hidden]{display:none}
 #setup{display:none;max-width:480px;width:100%;margin:0 auto}
 body.setup-open #setup{display:flex}
 body.setup-open #pager,body.setup-open #tabs,body.setup-open #openSetup{display:none}
@@ -353,6 +356,11 @@ input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid
         <button class="btn" id="setupBack" type="button">戻る</button>
       </div>
     </form>
+    <div id="gBox">
+      <h2>Googleアカウント</h2>
+      <p class="note" id="gNote"></p>
+      <div><button class="btn" id="gBtn" type="button">Googleアカウントでログイン・連携</button></div>
+    </div>
     <div id="takeover" hidden>
       <h2 id="takeTitle"></h2>
       <p class="note hint">機種変更などで以前から参加していた方は、下から以前の自分を選ぶと、記録とプロフィールを引き継げます。</p>
@@ -508,13 +516,13 @@ input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid
     </div>
   </div>
 </div>
-<p class="note" id="ver" style="text-align:center;flex:none;margin:0 0 4px">版 36</p>
+<p class="note" id="ver" style="text-align:center;flex:none;margin:0 0 4px">版 37</p>
 </div>
 
 <script type="module">
 import firebaseConfig from './config.js';
 import {initializeApp} from './vendor/firebase-app.js';
-import {getAuth,signInAnonymously} from './vendor/firebase-auth.js';
+import {getAuth,signInAnonymously,GoogleAuthProvider,linkWithPopup,signInWithCredential} from './vendor/firebase-auth.js';
 import {getFirestore,collection,doc,setDoc,getDoc,deleteDoc,onSnapshot} from './vendor/firebase-firestore.js';
 (function(){
 'use strict';
@@ -1469,7 +1477,7 @@ function openSetup(first){
   $('setupGo').textContent=first?'はじめる':'保存する';
   $('setupBack').hidden=!!first;
   renderTakeover(first); $('homeHint').hidden=!first;
-  showPrev(); document.body.classList.add('setup-open');
+  renderG(); showPrev(); document.body.classList.add('setup-open');
   if(first)$('nickIn').focus();
 }
 var pendingMerge='';
@@ -1657,8 +1665,68 @@ function doImport(){
   banner(added?added+'セット分の記録を取り込みました。'+(skipped.length?'（すでに記録のあった '+skipped.join('、')+' は飛ばしました）':''):'取り込む記録はありませんでした（すでに取り込み済みです）。');
   checkAchieve();
 }
-$('impYes').addEventListener('click',doImport);
-$('impNo').addEventListener('click',function(){store('mt_import','');impData=null;$('imp').hidden=true;});
+$('impYes').addEventListener('click',function(){
+  if(pendingMergeOld){var o=pendingMergeOld;pendingMergeOld='';$('imp').hidden=true;$('impTitle').textContent='記録の取り込み';$('impYes').textContent='取り込む';mergeFrom(o);return;}
+  doImport();
+});
+$('impNo').addEventListener('click',function(){store('mt_import','');impData=null;pendingMergeOld='';$('imp').hidden=true;$('impTitle').textContent='記録の取り込み';$('impYes').textContent='取り込む';});
+/* ---------- Googleアカウントでのログイン・連携（端末やブラウザを替えても同じアカウントに戻れるように） ---------- */
+var auth=null;
+function gLinked(){ return !!(auth&&auth.currentUser&&auth.currentUser.providerData.some(function(p){return p.providerId==='google.com';})); }
+function renderG(){
+  var box=$('gBox'); if(!box)return;
+  if(!auth||sample){box.hidden=true;return;}
+  box.hidden=false;
+  if(gLinked()){
+    var em=(auth.currentUser.providerData.filter(function(p){return p.providerId==='google.com';})[0]||{}).email||'';
+    $('gNote').textContent='連携済みです'+(em?'（'+em+'）':'')+'。別の端末やブラウザでも、ここからGoogleでログインすれば同じアカウントに戻れます。メールアドレスはこの端末に表示するだけで、友達には見えません。';
+    $('gBtn').hidden=true;
+  }else{
+    $('gNote').textContent='連携しておくと、機種変更や別のブラウザでも、Googleでログインするだけで同じアカウントに戻れます。すでに別の端末で連携している方は、ここからログインすると続きから使えます。';
+    $('gBtn').hidden=false;
+  }
+}
+function gError(e){
+  var c=e&&e.code||'';
+  if(c==='auth/popup-closed-by-user'||c==='auth/cancelled-popup-request')return;
+  var msg={'auth/popup-blocked':'ログイン画面が開けませんでした。ブラウザのポップアップを許可して、もう一度押してください。',
+    'auth/operation-not-allowed':'Googleでのログインがまだ有効になっていません。管理者に連絡してください。',
+    'auth/unauthorized-domain':'このページからはGoogleでログインできない設定になっています。管理者に連絡してください。',
+    'auth/network-request-failed':'通信に失敗しました。電波の良い場所でもう一度お試しください。'}[c];
+  if(!msg)msg=(navigator.standalone?'ホーム画面のアプリからはGoogleのログイン画面が開けないことがあります。Safariでこのアプリを開いて連携してください。':'Googleでのログインに失敗しました。もう一度お試しください。')+(c?'（'+c+'）':'');
+  banner(msg,true);
+}
+$('gBtn').addEventListener('click',function(){
+  if(!auth||!auth.currentUser)return;
+  var provider=new GoogleAuthProvider(); provider.setCustomParameters({prompt:'select_account'});
+  var oldUid=auth.currentUser.uid;
+  // まず今のアカウントにGoogleを結びつける。すでに別のアカウントに結びついていたら、そちらへ切り替える
+  linkWithPopup(auth.currentUser,provider).then(function(){
+    renderG(); banner('Googleアカウントと連携しました。これで機種変更しても同じアカウントに戻れます。');
+  }).catch(function(e){
+    if(e&&e.code==='auth/credential-already-in-use'){
+      var cred=GoogleAuthProvider.credentialFromError(e);
+      if(!cred){gError(e);return;}
+      signInWithCredential(auth,cred).then(function(){
+        if(members[oldUid]&&members[oldUid].nick&&Object.keys(members[oldUid].d).length)store('mt_merge_from',oldUid);  // この端末で使っていた分は、あとでまとめるか尋ねる
+        location.reload();
+      }).catch(gError);
+    }else gError(e);
+  });
+});
+function checkMergeFrom(){ // Googleで別のアカウントに切り替えたとき、この端末で使っていた記録をまとめるか尋ねる
+  var old=load('mt_merge_from'); if(!old)return;
+  if(old===myId||!members[old]||!members[myId]||!members[myId].nick){ if(old===myId||(members[myId]&&members[myId].nick&&!members[old]))store('mt_merge_from',''); return; }
+  if(!$('imp').hidden||!$('ach').hidden||document.body.classList.contains('setup-open'))return;
+  store('mt_merge_from','');
+  impData=null;
+  $('impTitle').textContent='記録をまとめる';
+  $('impText').textContent='Googleアカウントでログインしました。\nこの端末で使っていた「'+members[old].nick+'」の記録（'+Object.keys(members[old].d).length+'日分）を、このアカウントにまとめますか？';
+  $('impYes').textContent='まとめる';
+  $('imp').hidden=false;
+  pendingMergeOld=old;
+}
+var pendingMergeOld='';
 function readGid(){var m=/[?&]g=([A-Za-z0-9]{8,32})(?:&|$)/.exec(location.search);return m?m[1]:'';}
 function hideReplaced(next){ // 引き継ぎ済みの古い自分は、その後に更新がなければ隠す
   var gone=[];
@@ -1732,7 +1800,7 @@ function startGroup(){
         var fin=function(){
           store('mt_gid',gid);
           if(!readOnly){$('openSetup').hidden=false;if(!members[myId].nick)openSetup(true);}
-          render(); checkAchieve(); checkImport();
+          render(); checkAchieve(); checkImport(); checkMergeFrom();
         };
         // アプリ内の「作り直す」「移動」で来たときだけ、前のグループの自分の記録を移す（リンクを開いただけなら新規参加）
         var carry=load('mt_carry')===gid; store('mt_carry','');
@@ -1764,8 +1832,10 @@ $('inviteBtn').addEventListener('click',function(){
   try{
     var app=initializeApp(firebaseConfig);
     fs=getFirestore(app); db=fs;
-    var cred=await signInAnonymously(getAuth(app));
-    myId=cred.user.uid;
+    auth=getAuth(app);
+    await auth.authStateReady();                      // 前回のログイン（Google連携済みならそのアカウント）を待つ
+    if(!auth.currentUser)await signInAnonymously(auth);
+    myId=auth.currentUser.uid;
   }catch(e){
     members={}; render(); lock();
     banner('サーバーに接続できませんでした。通信状況を確認して、開き直してください。',true);
